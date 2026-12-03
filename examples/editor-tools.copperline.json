@@ -1,0 +1,37 @@
+{
+  "apiVersion": 1,
+  "id": "copperline.editor-tools",
+  "name": "Editor Tools",
+  "version": "1.0.0",
+  "description": "A starter extension with commands, a keyboard shortcut, and a snippet.",
+  "commands": [
+    {
+      "id": "editor-tools.wrap-selection",
+      "title": "Editor Tools: Wrap Selection in Brackets",
+      "editorMenu": true,
+      "script": "let value = selected_text(); replace_selection(\"[\" + value + \"]\"); notify(\"Wrapped selection.\");"
+    },
+    {
+      "id": "editor-tools.copy-name",
+      "title": "Editor Tools: Copy Document Name",
+      "editorMenu": true,
+      "script": "if has_editor { copy_text(filename); notify(\"Copied \" + filename); } else { notify(\"Open a document first.\"); }"
+    },
+    {
+      "id": "editor-tools.find-selection",
+      "title": "Editor Tools: Search Workspace for Selection",
+      "script": "let value = selected_text(); if value != \"\" { search_workspace(value); } else { notify(\"Select text to search.\"); }"
+    }
+  ],
+  "keybindings": [
+    { "key": "Ctrl+Alt+B", "command": "editor-tools.wrap-selection" }
+  ],
+  "snippets": [
+    {
+      "prefix": "cl-note",
+      "body": "// ${1:Note}: ${2:explanation}$0",
+      "languages": ["rust", "javascript", "typescript", "c", "cpp", "csharp", "java", "go"],
+      "description": "Insert a comment with two tab stops."
+    }
+  ]
+}
