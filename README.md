@@ -1,16 +1,34 @@
 # Copperline
 
-Copperline is a native Rust workspace editor for Windows with a dark theme, file tree, tabs, syntax highlighting, workspace search, Quick Open, and an integrated terminal. The desktop application, completion engine, language server client, and Live Preview server are written in Rust. Windows renders the embedded preview through WebView2.
+<img src="assets/brand/copperline-icon-v2.png" alt="Copperline icon" width="96">
 
-## Run
+Copperline is a desktop code editor for Windows written in Rust. It opens local folders as workspaces and includes a dark theme, a resizable file explorer, and a ribbon that adapts to the window width.
 
-From this folder, build and launch with `cargo run --locked --release`. Pass a folder and any files to open them on startup.
+## Features
+
+- Search across a workspace, find files with Quick Open, and work in two editor panes.
+- Get syntax highlighting, snippets, and built-in suggestions for common languages. Configure language servers for project-aware completion and go-to-definition.
+- Preview HTML, CSS, and JavaScript with live reload, including unsaved changes in open tabs.
+- Run PowerShell in the integrated terminal and keep multiple shell sessions open.
+- Customize themes and keyboard shortcuts, import supported VSIX contributions, and install native Copperline extensions.
+
+## Build and run on Windows
+
+Install Rust with the MSVC toolchain and the **Desktop development with C++** workload from Visual Studio Build Tools. The embedded Live Preview uses the WebView2 runtime.
+
+```powershell
+git clone https://github.com/29navery/copperline.git
+cd copperline
+cargo run --locked --release
+```
+
+Cargo writes the executable to `target\release\copperline.exe`. You can pass a workspace folder and files to open on startup.
 
 ```powershell
 cargo run --locked --release -- .\my-project .\my-project\index.html
 ```
 
-After building, `target\release\copperline.exe` can be launched directly. A source build on Windows requires Rust with the MSVC toolchain and the Visual Studio C++ build tools.
+Run the standard test suite with `cargo test --locked`.
 
 ## Editing
 
@@ -99,6 +117,6 @@ For project-aware suggestions and import edits, install a compatible language se
 
 Use `args` for command-line arguments and `initializationOptions` for server-specific options. Save the file, then choose **File → Preferences → Reload language server settings**. The server starts when a saved file of its language requests completion or a definition. Built-in completions are available before the server responds.
 
-Copperline uses its own interface. Integrated debugging and the Microsoft Visual Studio Marketplace are outside this version.
+## Credits
 
 The ribbon and activity rail use unmodified [Codicons by Microsoft](https://github.com/microsoft/vscode-codicons), published under [CC BY 4.0](assets/codicons/LICENSE).
