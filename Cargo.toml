@@ -32,4 +32,4 @@ windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Graph
 
 [build-dependencies]
 embed-resource = "3.0"
-image = { version = "0.25", default-features = false, features = ["ico"] }
+image = { version = "0.25", default-features = false, features = ["ico", "jpeg"] }

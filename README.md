@@ -1,6 +1,6 @@
 # Copperline
 
-<img src="assets/brand/copperline-icon-v2.png" alt="Copperline icon" width="96">
+<img src="assets/brand/icon.jpg" alt="Copperline app icon" width="96">
 
 Copperline is a desktop code editor for Windows written in Rust. It opens local folders as workspaces and includes a dark theme, a resizable file explorer, and a ribbon that adapts to the window width.
 
@@ -118,5 +118,7 @@ For project-aware suggestions and import edits, install a compatible language se
 Use `args` for command-line arguments and `initializationOptions` for server-specific options. Save the file, then choose **File → Preferences → Reload language server settings**. The server starts when a saved file of its language requests completion or a definition. Built-in completions are available before the server responds.
 
 ## Credits
+
+The app uses the [color logo](assets/brand/icon.jpg) for its icon and the [monochrome logo](assets/brand/splash.jpg) for the empty editor splash.
 
 The ribbon and activity rail use unmodified [Codicons by Microsoft](https://github.com/microsoft/vscode-codicons), published under [CC BY 4.0](assets/codicons/LICENSE).

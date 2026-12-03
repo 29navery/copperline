@@ -9,7 +9,10 @@ pub struct Artwork {
 
 impl Artwork {
     pub fn load(ctx: &Context) -> Self {
-        let mono = decode(include_bytes!("../assets/brand/copperline-mono-v2.png"));
+        let mono = decode(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/brand-splash.png"
+        )));
         let (left, top, right, bottom) = mono
             .enumerate_pixels()
             .filter(|(_, _, pixel)| pixel[3] >= 128)
@@ -78,7 +81,7 @@ pub fn set_taskbar_icon(window: &impl raw_window_handle::HasWindowHandle) {
 
 fn colored() -> &'static RgbaImage {
     static COLOR: OnceLock<RgbaImage> = OnceLock::new();
-    COLOR.get_or_init(|| decode(include_bytes!("../assets/brand/copperline-icon-v2.png")))
+    COLOR.get_or_init(|| decode(include_bytes!(concat!(env!("OUT_DIR"), "/brand-icon.png"))))
 }
 
 fn decode(png: &[u8]) -> RgbaImage {

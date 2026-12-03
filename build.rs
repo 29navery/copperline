@@ -1,21 +1,50 @@
 use image::{
-    ExtendedColorType,
+    ExtendedColorType, Rgba, RgbaImage,
     codecs::ico::{IcoEncoder, IcoFrame},
     imageops,
 };
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    const COLOR: &str = "assets/brand/copperline-icon-v2.png";
+    const COLOR: &str = "assets/brand/icon.jpg";
+    const MONO: &str = "assets/brand/splash.jpg";
     println!("cargo:rerun-if-changed={COLOR}");
+    println!("cargo:rerun-if-changed={MONO}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let mut artwork = image::open(COLOR)
+        .expect("Copperline icon photo")
+        .into_rgba8();
+    let mono = image::open(MONO)
+        .expect("Copperline splash photo")
+        .into_luma8();
+    assert_eq!(
+        artwork.dimensions(),
+        mono.dimensions(),
+        "branding photos must align"
+    );
+
+    // The photos share the same silhouette. Use the monochrome photo as an alpha mask
+    // so the white JPEG background is transparent on the ribbon and splash.
+    let mut splash = RgbaImage::new(mono.width(), mono.height());
+    for ((color, splash), gray) in artwork
+        .pixels_mut()
+        .zip(splash.pixels_mut())
+        .zip(mono.pixels())
+    {
+        let alpha = ((240 - i32::from(gray[0])).clamp(0, 224) * 255 + 112) / 224;
+        color[3] = alpha as u8;
+        *splash = Rgba([0, 0, 0, alpha as u8]);
+    }
+    artwork
+        .save(out.join("brand-icon.png"))
+        .expect("write transparent icon");
+    splash
+        .save(out.join("brand-splash.png"))
+        .expect("write transparent splash");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
 
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    let artwork = image::open(COLOR)
-        .expect("Copperline icon PNG")
-        .into_rgba8();
     let frames: Vec<_> = [16, 24, 32, 48, 64, 128, 256]
         .into_iter()
         .map(|size| {
