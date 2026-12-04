@@ -8,7 +8,7 @@ eframe = { version = "0.33", default-features = false, features = ["accesskit", 
 rfd = "0.15"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tiny_http = "0.12"
 open = "5"
 url = "2"
@@ -17,6 +17,7 @@ portable-pty = "0.9"
 vt100 = "0.15"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 json5 = "1"
+jsonc-parser = { version = "0.34", features = ["serde"] }
 rhai = "1"
 regex = "1"
 ureq = "3"

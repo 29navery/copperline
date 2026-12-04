@@ -57,17 +57,31 @@ Run the standard test suite with `cargo test --locked`.
 | `Ctrl+Shift+L` | Start Live Preview |
 | `` Ctrl+` `` / `` Ctrl+Shift+` `` | Toggle the terminal panel or open a new shell |
 
-Suggestions show as you type. Use the arrow keys and press **Tab** or **Enter** to insert one. Built-in completions cover HTML, CSS, JavaScript, TypeScript, Rust, C, C++, C#, Java, Lua, Luau, Python, Go, JSON, Markdown, Shell, SQL, TOML, YAML, and XML. Suggestions include keywords, snippets, and identifiers from open files of the same language. Select a language in the lower-right corner to override detection by file extension.
+Suggestions show as you type. Use the arrow keys and press **Tab** or **Enter** to insert one. Built-in completions cover HTML, CSS, JavaScript, TypeScript, Rust, C, C++, C#, Java, Lua, Luau, Python, Go, JSON, Markdown, Shell, SQL, TOML, YAML, and XML. Suggestions include keywords, snippets, and identifiers from open files of the same language. Copperline recognizes filenames and extensions and uses the text to identify untitled files and files with unrecognized names. The status bar shows the detected language.
 
-Quick Open accepts partial file names and paths. Type `>` to switch to commands, or `:` followed by a line number and optional column, such as `:12:5`. Drag tabs to reorder them, or right-click a tab to pin it, close neighboring tabs, or copy its file path. Drop a file or folder onto the editor to open it. Source Control and Run and Debug are sidebar placeholders.
+Typing `(`, `[`, or `{` inserts the matching bracket and places the cursor between the pair. Typing an HTML opening tag inserts its closing tag. Copperline also completes `});` when you open a callback block at the end of a JavaScript or TypeScript call statement.
+
+Quick Open accepts partial file names and paths. Type `>` to switch to commands, or `:` followed by a line number and optional column, such as `:12:5`. Drag tabs to reorder them, or right-click a tab to pin it, close neighboring tabs, or copy its file path. Drop a file or folder onto the editor to open it. Run and Debug is a sidebar placeholder.
 
 The integrated terminal starts PowerShell on Windows in the workspace folder. Each session retains its current directory and running processes while the panel is hidden. Use **Copy screen** to copy the visible terminal contents and `Ctrl+C` to interrupt the foreground program.
+
+## Git source control
+
+With Git on `PATH`, open a repository folder and select **Source Control** in the activity bar or press `Ctrl+Shift+G`. The sidebar shows the active branch and groups files into **Changes**, **Staged Changes**, and **Merge Conflicts**. Select a file to see its diff. Use `+` to stage or `−` to unstage, or use a group action to process all files in that group.
+
+Save editor changes before staging. **Commit Staged** creates a local commit using the files already in Git’s index and the message you enter. Run remote operations such as push and pull from the integrated terminal.
 
 ## Preferences
 
 Open **File → Preferences → Open Preferences** to change the theme, font size, line numbers, word wrap, suggestions, indentation, and Live Preview destination. **File → Preferences → Keyboard Shortcuts** assigns single-key combinations to editor and workspace commands. Changes persist in `%APPDATA%\Copperline\settings.json`.
 
-Use **Import VS Code settings…** to read supported values from a VS Code JSON or JSONC settings file. Copperline imports the editor font size, tab size, spaces, word wrap, line number visibility, indentation, suggestion behavior, and matching installed color themes. When editing Copperline's own JSON file directly, save it and choose **File → Preferences → Reload Preferences**.
+Use **Line height** to adjust the space between editor rows. Indentation guides and the clickable code overview can also be toggled in **Preferences**. The overview appears when the editor has room for it.
+
+On Windows, Copperline uses the system's Consolas font for code with Courier New as a fallback, and Segoe UI for interface text. The default editor size is 13.
+
+Use **Import VS Code settings…** to import a `settings.json`, JSONC, or `.code-workspace` file. Copperline reads comments, trailing commas, nested values, and extension-specific keys. It keeps every imported setting under `vscodeSettings` in its own settings file. The import applies supported editor preferences and matching installed color themes. Other keys are preserved for reference.
+
+Copperline also reads `.vscode/settings.json` in the current folder. Supported editor settings include font size, tab size, spaces, word wrap, line number visibility, indentation, and automatic suggestions. Workspace settings override global values. Language blocks such as `[rust]` and `[javascript][typescript]` override general settings in matching files. Use **File → Preferences → Reload Preferences** after editing either settings file.
 
 ## Extensions
 
@@ -122,3 +136,5 @@ Use `args` for command-line arguments and `initializationOptions` for server-spe
 The app uses the [color logo](assets/brand/icon.jpg) for its icon and the [monochrome logo](assets/brand/splash.jpg) for the empty editor splash.
 
 The ribbon and activity rail use unmodified [Codicons by Microsoft](https://github.com/microsoft/vscode-codicons), published under [CC BY 4.0](assets/codicons/LICENSE).
+
+Explorer, tabs, and breadcrumbs use [Seti UI by Jesse Weed](https://github.com/jesseweed/seti-ui), from [the Seti theme in VS Code](https://github.com/microsoft/vscode/tree/0c34241406a70115d2af5af4f954a5801ca7c992/extensions/theme-seti). The font is unpacked from WOFF to TrueType. See the [MIT license](assets/seti/LICENSE.txt) and [third-party notices](assets/seti/ThirdPartyNotices.txt).

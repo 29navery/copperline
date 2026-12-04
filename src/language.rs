@@ -1,5 +1,7 @@
 use std::{collections::HashSet, ops::Range, path::Path};
 
+mod detect;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     Text,
@@ -64,7 +66,40 @@ impl Language {
         Self::Xml,
     ];
 
-    pub fn detect(path: &Path) -> Self {
+    pub fn detect(path: Option<&Path>, text: &str) -> Self {
+        if let Some(path) = path {
+            let named = Self::from_filename(path);
+            if named != Self::Text {
+                if named == Self::C
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("h"))
+                    && detect::from_text(text) == Self::Cpp
+                {
+                    return Self::Cpp;
+                }
+                return named;
+            }
+        }
+        detect::from_text(text)
+    }
+
+    fn from_filename(path: &Path) -> Self {
+        match path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "readme" | "changelog" | "contributing" => return Self::Markdown,
+            ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".zprofile" => {
+                return Self::Shell;
+            }
+            "cargo.lock" | "pyproject.toml" => return Self::Toml,
+            "deno.lock" | ".eslintrc" | ".babelrc" | "composer.lock" => return Self::Json,
+            _ => {}
+        }
         match path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -83,9 +118,9 @@ impl Language {
             "java" => Self::Java,
             "lua" => Self::Lua,
             "luau" => Self::Luau,
-            "py" | "pyw" => Self::Python,
+            "py" | "pyw" | "pyi" => Self::Python,
             "go" => Self::Go,
-            "json" | "jsonc" => Self::Json,
+            "json" | "jsonc" | "code-workspace" => Self::Json,
             "md" | "markdown" => Self::Markdown,
             "sh" | "bash" | "zsh" => Self::Shell,
             "sql" => Self::Sql,

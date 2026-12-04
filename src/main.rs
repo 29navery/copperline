@@ -1,11 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod autoclose;
 mod brand;
+mod editor_chrome;
 mod editor_split;
 mod editor_tabs;
 mod extension_runtime;
 mod extensions;
 mod gallery;
+mod git;
 mod highlight;
 mod icons;
 mod language;
@@ -15,6 +18,7 @@ mod quick_open;
 mod ribbon;
 mod settings;
 mod snippets;
+mod source_control;
 mod splash;
 mod terminal;
 mod workbench;
@@ -38,6 +42,7 @@ struct Theme {
     dark: bool,
     paper: Color32,
     panel: Color32,
+    shell: Color32,
     ink: Color32,
     muted: Color32,
     line: Color32,
@@ -50,11 +55,12 @@ struct Theme {
 impl Theme {
     const DARK: Self = Self {
         dark: true,
-        paper: Color32::from_rgb(24, 28, 34),
-        panel: Color32::from_rgb(31, 37, 44),
+        paper: Color32::from_rgb(19, 21, 23),
+        panel: Color32::from_rgb(27, 29, 31),
+        shell: Color32::from_rgb(23, 25, 27),
         ink: Color32::from_rgb(228, 233, 239),
-        muted: Color32::from_rgb(162, 173, 189),
-        line: Color32::from_rgb(53, 63, 74),
+        muted: Color32::from_rgb(152, 164, 173),
+        line: Color32::from_rgb(42, 46, 49),
         accent: Color32::from_rgb(136, 218, 189),
         tint: Color32::from_rgb(43, 68, 68),
         copper: Color32::from_rgb(233, 168, 125),
@@ -65,6 +71,7 @@ impl Theme {
         dark: false,
         paper: Color32::from_rgb(255, 253, 247),
         panel: Color32::from_rgb(242, 238, 228),
+        shell: Color32::from_rgb(235, 231, 221),
         ink: Color32::from_rgb(34, 43, 41),
         muted: Color32::from_rgb(92, 104, 95),
         line: Color32::from_rgb(217, 214, 201),
@@ -73,6 +80,14 @@ impl Theme {
         copper: Color32::from_rgb(145, 76, 46),
         selection: Color32::from_rgb(180, 217, 202),
     };
+
+    fn pane_frame(self, fill: Color32, margin: Margin) -> Frame {
+        Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, self.line))
+            .corner_radius(8)
+            .outer_margin(margin)
+    }
 
     fn apply(self, ctx: &Context) {
         let mut visuals = if self.dark {
@@ -161,6 +176,7 @@ enum Action {
     SelectAll,
     ToggleComment,
     WorkspaceSearch,
+    SourceControl,
     GoTo,
     GoToDefinition,
     GoBack,
@@ -216,6 +232,7 @@ const COMMANDS: &[(Action, &str, &str)] = &[
     (Action::SelectAll, "Select all", "Ctrl+A"),
     (Action::ToggleComment, "Toggle line comment", "Ctrl+/"),
     (Action::WorkspaceSearch, "Search workspace", "Ctrl+Shift+F"),
+    (Action::SourceControl, "Show Source Control", "Ctrl+Shift+G"),
     (Action::GoTo, "Go to line…", "Ctrl+G"),
     (Action::GoToDefinition, "Go to definition", "F12"),
     (Action::GoBack, "Go back", "Alt+Left"),
@@ -264,6 +281,7 @@ const EXTENSION_ACTIONS: &[(&str, Action)] = &[
     ("editor.action.selectAll", Action::SelectAll),
     ("editor.action.commentLine", Action::ToggleComment),
     ("workbench.action.findInFiles", Action::WorkspaceSearch),
+    ("workbench.view.scm", Action::SourceControl),
     ("workbench.action.quickOpen", Action::QuickOpen),
     ("workbench.action.showCommands", Action::CommandPalette),
     ("copperline.openRunAndDebug", Action::OpenRunAndDebug),
@@ -330,6 +348,7 @@ struct Editor {
     artwork: brand::Artwork,
     theme: Theme,
     prefs: settings::Preferences,
+    workspace_settings: serde_json::Map<String, serde_json::Value>,
     extensions: extensions::Registry,
     bench: workbench::State,
     root: Option<PathBuf>,
@@ -344,6 +363,7 @@ struct Editor {
     entries: HashMap<PathBuf, Vec<workspace::Entry>>,
     explorer: bool,
     sidebar_placeholder: Option<&'static str>,
+    source_control: source_control::State,
     search_mode: bool,
     search_query: String,
     search_results: Vec<workspace::Match>,
@@ -535,6 +555,7 @@ impl Editor {
             artwork: brand::Artwork::load(ctx),
             theme,
             prefs,
+            workspace_settings: serde_json::Map::new(),
             extensions,
             bench: workbench::State::new(extension_file_error),
             root: None,
@@ -549,6 +570,7 @@ impl Editor {
             entries: HashMap::new(),
             explorer: true,
             sidebar_placeholder: None,
+            source_control: source_control::State::default(),
             search_mode: false,
             search_query: String::new(),
             search_results: Vec::new(),
@@ -604,7 +626,38 @@ impl Editor {
         self.docs.iter().position(|doc| Some(doc.id) == self.active)
     }
 
+    fn editor_settings(&self, doc: &Document) -> settings::EditorSettings {
+        let outside_workspace = doc.path.as_ref().is_some_and(|path| {
+            self.root
+                .as_ref()
+                .is_some_and(|root| !path.starts_with(root))
+        });
+        if outside_workspace {
+            self.prefs
+                .for_language(&serde_json::Map::new(), doc.language_id())
+        } else {
+            self.prefs
+                .for_language(&self.workspace_settings, doc.language_id())
+        }
+    }
+
+    fn load_workspace_settings(&mut self) {
+        self.workspace_settings = match self
+            .root
+            .as_deref()
+            .map(settings::workspace_settings)
+            .transpose()
+        {
+            Ok(settings) => settings.unwrap_or_default(),
+            Err(error) => {
+                self.status = format!("Could not read workspace settings: {error}");
+                serde_json::Map::new()
+            }
+        };
+    }
+
     fn activate(&mut self, id: u64) {
+        self.source_control.close_diff();
         if self.active != Some(id) {
             self.depart_editor_location();
             if let Some(split) = &mut self.split
@@ -650,6 +703,7 @@ impl Editor {
                 self.sidebar_placeholder = None;
                 self.search_mode = false;
                 self.status.clear();
+                self.load_workspace_settings();
             }
             Err(error) => self.status = format!("Could not open folder: {error}"),
         }
@@ -660,6 +714,7 @@ impl Editor {
         let mut doc = Document::new(self.serial, language);
         let (text, cursor) = snippet(starter);
         doc.text = text;
+        workbench::update_language(&mut doc, &self.extensions);
         self.docs.push(doc);
         self.activate(self.serial);
         self.set_selection = Some((cursor, cursor));
@@ -715,6 +770,24 @@ impl Editor {
         }
     }
 
+    fn redetect_language(&mut self, index: usize) -> bool {
+        let doc = &mut self.docs[index];
+        if !workbench::update_language(doc, &self.extensions) {
+            return false;
+        }
+        if let Some(path) = &doc.path {
+            for server in self.servers.values() {
+                server.close(path.clone());
+            }
+        }
+        if self.active == Some(doc.id) {
+            self.completion = None;
+            self.snippet_session = None;
+            self.pending_definition = None;
+        }
+        true
+    }
+
     fn save(&mut self, id: u64, save_as: bool) -> bool {
         let Some(index) = self.docs.iter().position(|doc| doc.id == id) else {
             return false;
@@ -744,7 +817,7 @@ impl Editor {
         }
         match self.docs[index].save(path) {
             Ok(()) => {
-                workbench::update_language(&mut self.docs[index], &self.extensions);
+                self.redetect_language(index);
                 if previous != self.docs[index].path
                     && let Some(path) = previous
                 {
@@ -979,6 +1052,10 @@ fn paint_line_numbers(ui: &Ui, galley: &Galley, right: f32, top: f32, color: Col
 }
 
 impl eframe::App for Editor {
+    fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
+        self.theme.shell.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         if ctx.input(|input| input.viewport().close_requested())
             && !self.quitting
@@ -989,6 +1066,7 @@ impl eframe::App for Editor {
         }
         self.poll_background(ctx);
         self.poll_extensions(ctx);
+        self.poll_source_control(ctx);
         if self.confirm.is_none() && self.switcher.is_none() && !self.about {
             let dropped: Vec<_> = ctx.input(|input| {
                 input
@@ -1020,69 +1098,117 @@ impl eframe::App for Editor {
             .exact_height(41.0)
             .frame(
                 Frame::new()
-                    .fill(self.theme.panel)
-                    .stroke(Stroke::new(1.0_f32, self.theme.line))
-                    .inner_margin(Margin::symmetric(5, 2)),
+                    .fill(self.theme.shell)
+                    .inner_margin(Margin::symmetric(6, 3)),
             )
             .show(ctx, |ui| self.header(ui));
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
-                    .fill(self.theme.panel)
-                    .stroke(Stroke::new(1.0_f32, self.theme.line))
-                    .inner_margin(Margin::symmetric(14, 3)),
+                    .fill(self.theme.shell)
+                    .inner_margin(Margin::symmetric(15, 4)),
             )
             .show(ctx, |ui| self.status_bar(ui));
+        const PANE_GAP: i8 = 4;
+        // Adjacent panes each contribute half of the shared gap.
+        let half_gap = PANE_GAP / 2;
+        let row_margin = Margin {
+            left: half_gap,
+            right: half_gap,
+            top: PANE_GAP,
+            bottom: if self.output_visible {
+                half_gap
+            } else {
+                PANE_GAP
+            },
+        };
         if self.output_visible {
             TopBottomPanel::bottom("output")
                 .resizable(true)
                 .min_height(118.0)
                 .default_height(190.0)
+                .show_separator_line(false)
                 .frame(
-                    Frame::new()
-                        .fill(self.theme.panel)
-                        .stroke(Stroke::new(1.0_f32, self.theme.line))
+                    self.theme
+                        .pane_frame(
+                            self.theme.panel,
+                            Margin {
+                                top: half_gap,
+                                ..Margin::same(PANE_GAP)
+                            },
+                        )
                         .inner_margin(Margin::symmetric(12, 8)),
                 )
                 .show(ctx, |ui| self.output_panel(ui));
         }
-        SidePanel::left("activity")
+        // The rail and sidebar share an outline, while keeping their own layouts.
+        let workbench_painter = ctx.layer_painter(LayerId::background());
+        let navigation_background = workbench_painter.add(Shape::Noop);
+        let activity = SidePanel::left("activity")
             .exact_width(49.0)
             .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(self.theme.panel)
-                    .stroke(Stroke::new(1.0_f32, self.theme.line))
-                    .inner_margin(Margin::symmetric(2, 6)),
-            )
-            .show(ctx, |ui| self.activity(ui));
-        if self.explorer && self.bench.page == workbench::Page::Editor {
-            #[cfg(windows)]
-            let preview_visible = self.preview_pane;
-            #[cfg(not(windows))]
-            let preview_visible = false;
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin::symmetric(2, 9)))
+            .show(ctx, |ui| self.activity(ui))
+            .response
+            .rect;
+        #[cfg(windows)]
+        let preview_visible = self.preview_pane
+            && self.bench.page == workbench::Page::Editor
+            && !self.source_control.showing_diff();
+        #[cfg(not(windows))]
+        let preview_visible = false;
+        let sidebar = if self.explorer && self.bench.page == workbench::Page::Editor {
             let maximum = sidebar_width_limit(ctx.available_rect().width(), preview_visible);
-            SidePanel::left("sidebar")
-                .default_width(250.0)
+            let response = SidePanel::left("sidebar")
+                .default_width(315.0)
                 .width_range(168.0..=maximum)
-                .frame(
-                    Frame::new()
-                        .fill(self.theme.panel)
-                        .stroke(Stroke::new(1.0_f32, self.theme.line))
-                        .inner_margin(Margin::symmetric(12, 12)),
-                )
-                .show(ctx, |ui| self.sidebar(ui));
+                .show_separator_line(false)
+                .frame(Frame::new().inner_margin(Margin::symmetric(13, 11)))
+                .show(ctx, |ui| self.sidebar(ui))
+                .response;
+            Some(response.rect)
+        } else {
+            None
+        };
+        let navigation = sidebar.map_or(activity, |rect| activity.union(rect))
+            - Margin {
+                left: PANE_GAP,
+                ..row_margin
+            };
+        workbench_painter.set(
+            navigation_background,
+            Shape::Rect(epaint::RectShape::new(
+                navigation,
+                8.0,
+                self.theme.panel,
+                Stroke::new(1.0_f32, self.theme.line),
+                StrokeKind::Inside,
+            )),
+        );
+        if sidebar.is_some() {
+            workbench_painter.vline(
+                activity.right() - 0.5,
+                navigation.y_range().shrink(1.0),
+                Stroke::new(1.0_f32, self.theme.line),
+            );
         }
         #[cfg(windows)]
-        let preview_rect = if self.preview_pane && self.bench.page == workbench::Page::Editor {
+        let preview_rect = if preview_visible {
             let maximum = (ctx.available_rect().width() - 205.0).clamp(230.0, 760.0);
             SidePanel::right("live_preview")
                 .default_width(430.0)
                 .width_range(230.0..=maximum)
+                .show_separator_line(false)
                 .frame(
-                    Frame::new()
-                        .fill(self.theme.panel)
-                        .stroke(Stroke::new(1.0_f32, self.theme.line))
+                    self.theme
+                        .pane_frame(
+                            self.theme.panel,
+                            Margin {
+                                right: PANE_GAP,
+                                ..row_margin
+                            },
+                        )
                         .inner_margin(8),
                 )
                 .show(ctx, |ui| self.preview_panel(ui))
@@ -1093,7 +1219,17 @@ impl eframe::App for Editor {
         #[cfg(not(windows))]
         let _ = frame;
         CentralPanel::default()
-            .frame(Frame::new().fill(self.theme.paper))
+            .frame(
+                self.theme
+                    .pane_frame(
+                        self.theme.paper,
+                        Margin {
+                            right: if preview_visible { half_gap } else { PANE_GAP },
+                            ..row_margin
+                        },
+                    )
+                    .inner_margin(3),
+            )
             .show(ctx, |ui| {
                 if self.bench.page != workbench::Page::Editor {
                     Frame::new()
@@ -1106,7 +1242,12 @@ impl eframe::App for Editor {
                         });
                     return;
                 }
-                if self.split.is_some() {
+                if self.source_control.showing_diff() {
+                    if !self.docs.is_empty() {
+                        self.tabs(ui);
+                    }
+                    self.source_control_diff(ui);
+                } else if self.split.is_some() {
                     if !self.docs.is_empty() {
                         self.tabs(ui);
                     }
@@ -1120,6 +1261,13 @@ impl eframe::App for Editor {
                     self.welcome(ui);
                 }
             });
+        if let Some(sidebar) = sidebar {
+            // Center the grip on the SidePanel's existing drag target.
+            let grip = sidebar.right_center();
+            for offset in [-4.0, 0.0, 4.0] {
+                workbench_painter.circle_filled(grip + vec2(0.0, offset), 1.1, self.theme.muted);
+            }
+        }
         self.completion_popup(ctx);
         self.dialogs(ctx);
         if self.active.is_some()
@@ -1167,6 +1315,7 @@ impl Editor {
                 TextEdit::store_state(ctx, id, state);
                 self.docs[index].text = source;
                 self.docs[index].revision += 1;
+                self.redetect_language(index);
                 self.set_selection = Some((start.index, end.index));
                 self.refresh_preview();
             }
@@ -1228,7 +1377,9 @@ impl Editor {
                 self.save_all();
             }
             Action::Close => {
-                if let Some(id) = self.active {
+                if self.source_control.showing_diff() {
+                    self.source_control.close_diff();
+                } else if let Some(id) = self.active {
                     self.request_close(id);
                 }
             }
@@ -1255,6 +1406,7 @@ impl Editor {
                 self.index_root = None;
                 self.index_rx = None;
                 self.file_index.clear();
+                self.load_workspace_settings();
             }
             Action::Find => {
                 if self.active.is_some() {
@@ -1288,6 +1440,7 @@ impl Editor {
                 self.search_focus = true;
                 self.completion = None;
             }
+            Action::SourceControl => self.show_placeholder(source_control::TITLE, true, ctx),
             Action::GoTo => {
                 if self.active.is_some() {
                     self.show_switcher(":", ctx);
@@ -1345,7 +1498,7 @@ impl Editor {
             Action::NewTerminal => self.new_terminal(ctx),
             Action::OpenRunAndDebug => self.show_placeholder("Run and Debug", true, ctx),
             Action::ToggleWrap => {
-                self.prefs.word_wrap = !self.prefs.word_wrap;
+                self.prefs.editor.word_wrap = !self.prefs.editor.word_wrap;
                 self.save_preferences(ctx);
             }
             Action::ToggleSplit => self.toggle_split(ctx),
@@ -1378,6 +1531,7 @@ impl Editor {
                     self.prefs = preferences;
                     self.apply_preferences(ctx);
                     self.status = "Preferences reloaded.".into();
+                    self.load_workspace_settings();
                 }
                 Err(error) => self.status = format!("Could not reload Preferences: {error}"),
             },
@@ -1422,6 +1576,12 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if self.source_control.showing_diff()
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.source_control.close_diff();
+            return;
+        }
         let command = Modifiers::COMMAND;
         let shift = command | Modifiers::SHIFT;
         let editor_focused = self.bench.page == workbench::Page::Editor
@@ -1482,6 +1642,7 @@ impl Editor {
             (shift, Key::O, Action::OpenFolder),
             (shift, Key::S, Action::SaveAs),
             (shift, Key::F, Action::WorkspaceSearch),
+            (shift, Key::G, Action::SourceControl),
             (shift, Key::L, Action::Preview),
             (shift, Key::P, Action::CommandPalette),
             (shift, Key::X, Action::Extensions),
@@ -1664,68 +1825,19 @@ impl Editor {
             );
             if let Some(index) = self.active_index() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let doc = &mut self.docs[index];
-                    let previous = doc.language_id().to_owned();
+                    let doc = &self.docs[index];
                     let name = doc
                         .extension_language
                         .as_deref()
                         .and_then(|id| self.extensions.language(id))
-                        .map_or(doc.language.name(), |language| language.name.as_str())
-                        .to_owned();
-                    ComboBox::from_id_salt("language-mode")
-                        .selected_text(name)
-                        .width(86.0)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(!doc.language_manual, "Detect from file")
-                                .clicked()
-                            {
-                                doc.language_manual = false;
-                                if doc.path.is_none() {
-                                    doc.language = Language::Text;
-                                    doc.extension_language = None;
-                                }
-                                workbench::update_language(doc, &self.extensions);
-                            }
-                            for &language in Language::ALL {
-                                if ui
-                                    .selectable_label(
-                                        doc.extension_language.is_none()
-                                            && doc.language == language,
-                                        language.name(),
-                                    )
-                                    .clicked()
-                                {
-                                    doc.language = language;
-                                    doc.extension_language = None;
-                                    doc.language_manual = true;
-                                }
-                            }
-                            for language in
-                                self.extensions.enabled().flat_map(|item| &item.languages)
-                            {
-                                if ui
-                                    .selectable_label(
-                                        doc.extension_language.as_deref() == Some(&language.id),
-                                        &language.name,
-                                    )
-                                    .clicked()
-                                {
-                                    doc.language =
-                                        Language::from_id(&language.id).unwrap_or(Language::Text);
-                                    doc.extension_language = Some(language.id.clone());
-                                    doc.language_manual = true;
-                                }
-                            }
-                        });
-                    if previous != doc.language_id() {
-                        self.completion = None;
-                        if let Some(path) = &doc.path {
-                            for server in self.servers.values() {
-                                server.close(path.clone());
-                            }
-                        }
-                    }
+                        .map_or(doc.language.name(), |language| language.name.as_str());
+                    ui.label(
+                        RichText::new(name)
+                            .monospace()
+                            .size(11.0)
+                            .color(self.theme.muted),
+                    )
+                    .on_hover_text("Detected language");
                     let byte = language::byte_at(&doc.text, doc.cursor);
                     let before = &doc.text[..byte];
                     let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
@@ -1748,9 +1860,10 @@ impl Editor {
                             .size(11.0)
                             .color(self.theme.muted),
                     );
+                    let editor = self.editor_settings(doc);
                     ui.label(
-                        RichText::new(if self.prefs.indent_with_spaces {
-                            format!("Spaces {}", self.prefs.tab_width)
+                        RichText::new(if editor.indent_with_spaces {
+                            format!("Spaces {}", editor.tab_width)
                         } else {
                             "Tabs".into()
                         })
@@ -1764,38 +1877,43 @@ impl Editor {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
+        if self.sidebar_placeholder == Some(source_control::TITLE) {
+            self.source_control_panel(ui);
+            return;
+        }
         if let Some(section) = self.sidebar_placeholder {
             ui.heading(section);
             ui.add_space(8.0);
             ui.label(RichText::new("This view is a placeholder.").color(self.theme.muted));
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if self.search_mode {
-                    "Search"
-                } else {
-                    "Explorer"
-                })
-                .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(Button::new("+").frame(false))
-                    .on_hover_text("New file")
-                    .clicked()
-                {
-                    self.new_document(Language::Text, "");
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.separator();
+        use collapsing_header::CollapsingState;
+        use icons::Icon;
+
         if self.search_mode {
+            ui.strong("Search");
+            ui.separator();
             self.workspace_search(ui);
             return;
         }
-        ui.add_space(7.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.strong("Explorer");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(Icon::More.text(14.0), |ui| {
+                    if ui.button("New file").clicked() {
+                        self.new_document(Language::Text, "");
+                        ui.close();
+                    }
+                    if ui.button("Open folder…").clicked() {
+                        self.dispatch(Action::OpenFolder, ui.ctx());
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text("Explorer actions");
+            });
+        });
         let Some(root) = self.root.clone() else {
             ui.label(RichText::new("Workspace").strong());
             ui.add_space(4.0);
@@ -1806,47 +1924,100 @@ impl Editor {
                 ui.add_space(12.0);
                 ui.label(RichText::new("Open files").color(self.theme.muted).small());
             }
-            let mut active = None;
-            for doc in &self.docs {
+            self.open_editor_rows(ui);
+            return;
+        };
+        let mut open_editors = CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id("workspace-open-editors"),
+            false,
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            icons::disclosure_label(ui, &mut open_editors, "Open Editors", self.theme.muted);
+        });
+        open_editors.show_body_unindented(ui, |ui| {
+            if self.docs.is_empty() {
+                ui.label(
+                    RichText::new("No open editors")
+                        .small()
+                        .color(self.theme.muted),
+                );
+            } else {
+                ScrollArea::vertical()
+                    .max_height(130.0)
+                    .show(ui, |ui| self.open_editor_rows(ui));
+            }
+        });
+        ui.separator();
+
+        let mut folder = CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id(("explorer-root", &root)),
+            true,
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().button_padding = vec2(3.0, 2.0);
+                for (icon, description) in [
+                    (Icon::CollapseAll, "Collapse folders"),
+                    (Icon::Refresh, "Refresh Explorer"),
+                    (Icon::NewFile, "New file"),
+                ] {
+                    if ui
+                        .add(Button::new(icon.text(14.0)).frame(false))
+                        .on_hover_text(description)
+                        .clicked()
+                    {
+                        match icon {
+                            Icon::CollapseAll => self.directories.clear(),
+                            Icon::Refresh => self.entries.clear(),
+                            Icon::NewFile => self.new_document(Language::Text, ""),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    icons::disclosure_label(
+                        ui,
+                        &mut folder,
+                        &root.file_name().unwrap_or_default().to_string_lossy(),
+                        self.theme.muted,
+                    );
+                })
+                .response
+                .on_hover_text(display_path(&root).display().to_string());
+            });
+        });
+        let root_open = folder.is_open();
+        folder.store(ui.ctx());
+        if root_open {
+            ScrollArea::vertical().id_salt("file_tree").show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                self.tree(ui, &root, 0);
+            });
+        }
+    }
+
+    fn open_editor_rows(&mut self, ui: &mut Ui) {
+        let mut active = None;
+        for doc in &self.docs {
+            ui.horizontal(|ui| {
+                let name = doc.name();
+                ui.label(icons::file_icon(&name, Some(doc.language_id()), self.theme.dark).text());
                 if ui
-                    .selectable_label(Some(doc.id) == self.active, doc.name())
+                    .add(Button::selectable(Some(doc.id) == self.active, &name).truncate())
+                    .on_hover_text(name)
                     .clicked()
                 {
                     active = Some(doc.id);
                 }
-            }
-            if let Some(id) = active {
-                self.activate(id);
-            }
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.add(
-                Label::new(
-                    RichText::new(root.file_name().unwrap_or_default().to_string_lossy()).strong(),
-                )
-                .truncate(),
-            )
-            .on_hover_text(display_path(&root).display().to_string());
-            if ui
-                .add(Button::new("↻").frame(false))
-                .on_hover_text("Refresh files")
-                .clicked()
-            {
-                self.entries.clear();
-            }
-            if ui
-                .add(Button::new("…").frame(false))
-                .on_hover_text("Open a different folder")
-                .clicked()
-            {
-                self.dispatch(Action::OpenFolder, ui.ctx());
-            }
-        });
-        ui.add_space(5.0);
-        ScrollArea::vertical()
-            .id_salt("file_tree")
-            .show(ui, |ui| self.tree(ui, &root, 0));
+            });
+        }
+        if let Some(id) = active {
+            self.activate(id);
+        }
     }
 
     fn tree(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
@@ -1856,47 +2027,55 @@ impl Editor {
             .or_insert_with(|| workspace::entries(dir).unwrap_or_default())
             .clone();
         for entry in entries {
-            let mut click = false;
+            if entry.name.eq_ignore_ascii_case(".git") {
+                continue;
+            }
             let open = self.directories.contains(&entry.path);
-            ui.horizontal(|ui| {
-                ui.add_space((depth.min(18) * 12) as f32);
-                if entry.directory {
-                    let marker = if open { "v" } else { ">" };
-                    click = ui
-                        .add(
-                            Button::new(format!("{marker}  {}", entry.name))
-                                .frame(false)
-                                .truncate(),
-                        )
-                        .on_hover_text(&entry.name)
-                        .clicked();
-                } else {
-                    let active =
-                        self.current().and_then(|doc| doc.path.as_ref()) == Some(&entry.path);
-                    let extension = entry
-                        .path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .unwrap_or("");
-                    let marker = match extension {
-                        "rs" => "rs",
-                        "html" | "htm" => "<>",
-                        "css" => "#",
-                        "js" => "js",
-                        "json" => "{}",
-                        _ => "·",
-                    };
-                    ui.label(RichText::new(marker).monospace().small().color(if active {
-                        self.theme.accent
-                    } else {
-                        self.theme.copper
-                    }));
-                    click = ui
-                        .add(Button::selectable(active, &entry.name).truncate())
-                        .on_hover_text(&entry.name)
-                        .clicked();
-                }
+            let active = self.current().and_then(|doc| doc.path.as_ref()) == Some(&entry.path);
+            let (row, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, active, &entry.name)
             });
+            let painter = ui.painter_at(row);
+            if active || response.hovered() {
+                painter.rect_filled(row, 4.0, self.theme.tint);
+            }
+            if active {
+                painter.rect_filled(
+                    Rect::from_min_size(row.min, vec2(2.0, row.height())),
+                    1.0,
+                    self.theme.accent,
+                );
+            }
+            let icon = row.left_center() + vec2(12.0 + (depth.min(18) * 12) as f32, 0.0);
+            if entry.directory {
+                painter.text(
+                    icon,
+                    Align2::CENTER_CENTER,
+                    icons::Icon::chevron(open).glyph(),
+                    icons::Icon::font(14.0),
+                    self.theme.muted,
+                );
+            } else {
+                icons::file_icon(&entry.name, None, self.theme.dark).paint(&painter, icon);
+            }
+            let label_x = icon.x + 12.0;
+            let label_width = (row.right() - label_x - 3.0).max(0.0);
+            let mut label = text::LayoutJob::simple(
+                entry.name.clone(),
+                FontId::proportional(13.0),
+                self.theme.ink,
+                label_width,
+            );
+            label.wrap.max_rows = 1;
+            let label = painter.layout_job(label);
+            painter.galley(
+                pos2(label_x, row.center().y - label.size().y / 2.0),
+                label,
+                self.theme.ink,
+            );
+            let click = response.on_hover_text(&entry.name).clicked();
             if entry.directory {
                 if click && open {
                     self.directories.remove(&entry.path);
@@ -1995,18 +2174,25 @@ impl Editor {
                     .components()
                     .map(|part| part.as_os_str().to_string_lossy())
                     .collect::<Vec<_>>()
-                    .join("  /  ")
+                    .join("  ›  ")
             },
         );
         Frame::new()
             .inner_margin(Margin::symmetric(13, 4))
             .show(ui, |ui| {
-                let response = ui.add(
-                    Label::new(RichText::new(label).small().color(self.theme.muted)).truncate(),
-                );
-                if let Some(path) = &doc.path {
-                    response.on_hover_text(display_path(path).display().to_string());
-                }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        icons::file_icon(&doc.name(), Some(doc.language_id()), self.theme.dark)
+                            .text(),
+                    );
+                    let response = ui.add(
+                        Label::new(RichText::new(label).size(12.0).color(self.theme.muted))
+                            .truncate(),
+                    );
+                    if let Some(path) = &doc.path {
+                        response.on_hover_text(display_path(path).display().to_string());
+                    }
+                });
             });
     }
 }
@@ -2124,6 +2310,7 @@ impl Editor {
             return;
         };
         let current = &self.docs[index];
+        let editor = self.editor_settings(current);
         let id = Id::new(("document-editor", current.id));
         if self.switcher.is_none()
             && self.confirm.is_none()
@@ -2138,8 +2325,22 @@ impl Editor {
             })
         {
             let (start, end) = editor_selection(current, ui.ctx());
-            let indent = usize::from(self.prefs.tab_width);
-            if self.prefs.automatic_indentation
+            let indent = usize::from(editor.tab_width);
+            let paired = ui.input(autoclose::input).and_then(|input| {
+                autoclose::edit(&current.text, current.language, (start, end), input)
+                    .map(|edit| (input, edit))
+            });
+            if let Some((input, edit)) = paired {
+                ui.input_mut(|state| autoclose::consume(state, input));
+                match edit {
+                    autoclose::Edit::Replace(text, selection) => {
+                        self.replace_editor_selection(text, selection, ui.ctx());
+                    }
+                    autoclose::Edit::Move(cursor) => {
+                        self.set_selection = Some((cursor, cursor));
+                    }
+                }
+            } else if editor.automatic_indentation
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
             {
                 let (text, cursor) = workspace::smart_newline(
@@ -2147,7 +2348,7 @@ impl Editor {
                     start,
                     end,
                     indent,
-                    self.prefs.indent_with_spaces,
+                    editor.indent_with_spaces,
                 );
                 self.replace_editor_text(text, cursor, ui.ctx());
             } else {
@@ -2160,7 +2361,7 @@ impl Editor {
                         start,
                         end,
                         indent,
-                        self.prefs.indent_with_spaces,
+                        editor.indent_with_spaces,
                         backwards,
                     )
                 {
@@ -2189,8 +2390,8 @@ impl Editor {
         let old_cursor = doc.cursor;
         let language = doc.language;
         let mode_id = doc.language_id().to_owned();
-        let font_size = f32::from(self.prefs.font_size);
-        let line_numbers = self.prefs.line_numbers;
+        let font_size = f32::from(editor.font_size);
+        let line_numbers = editor.line_numbers;
         let edit_commands: Vec<_> = self
             .extensions
             .enabled()
@@ -2212,106 +2413,138 @@ impl Editor {
         let highlighter = &mut self.highlighter;
         let min_height = ui.available_height().max(1.0);
         let width = ui.available_width();
-        let wrap = self.prefs.word_wrap;
-        let view = ScrollArea::new([!wrap, true])
-            .id_salt(("editor-scroll", doc.id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let lines = doc.text.bytes().filter(|&byte| byte == b'\n').count() + 1;
-                    let gutter_width = if line_numbers {
-                        28.0 + (lines.ilog10() as f32 * 8.0)
-                    } else {
-                        4.0
-                    };
-                    let (gutter, _) =
-                        ui.allocate_exact_size(vec2(gutter_width, min_height), Sense::hover());
-                    let mut layouter =
-                        |ui: &Ui, source: &dyn TextBuffer, wrap_width: f32| -> Arc<Galley> {
-                            let mut job = highlighter.job(
-                                doc.id,
-                                doc.revision,
-                                language,
-                                &mode_id,
-                                source.as_str(),
+        let wrap = editor.word_wrap;
+        let canvas = ui.available_rect_before_wrap();
+        let overview = editor.minimap && width >= 580.0 && min_height >= 120.0;
+        let divider = canvas.right() - if overview { 92.0 } else { 0.0 };
+        let edit_rect = Rect::from_min_max(canvas.min, pos2(divider, canvas.bottom()));
+        let width = edit_rect.width();
+        let view = ui
+            .scope_builder(UiBuilder::new().max_rect(edit_rect), |ui| {
+                ScrollArea::new([!wrap, true])
+                    .id_salt(("editor-scroll", doc.id))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let lines = doc.text.bytes().filter(|&byte| byte == b'\n').count() + 1;
+                            let gutter_width = if line_numbers {
+                                28.0 + (lines.ilog10() as f32 * 8.0)
+                            } else {
+                                4.0
+                            };
+                            let (gutter, _) = ui.allocate_exact_size(
+                                vec2(gutter_width, min_height),
+                                Sense::hover(),
                             );
-                            if wrap {
-                                job.wrap.max_width = wrap_width;
+                            let mut layouter = |ui: &Ui,
+                                                source: &dyn TextBuffer,
+                                                wrap_width: f32|
+                             -> Arc<Galley> {
+                                let mut job = highlighter.job(
+                                    doc.id,
+                                    doc.revision,
+                                    language,
+                                    &mode_id,
+                                    source.as_str(),
+                                    editor,
+                                );
+                                if wrap {
+                                    job.wrap.max_width = wrap_width;
+                                }
+                                ui.fonts_mut(|fonts| fonts.layout_job(job))
+                            };
+                            let active_line = ui.painter().add(Shape::Noop);
+                            let guides = ui.painter().add(Shape::Noop);
+                            let output = TextEdit::multiline(&mut doc.text)
+                                .id(id)
+                                .code_editor()
+                                .frame(false)
+                                .font(FontId::monospace(font_size))
+                                .margin(Margin::symmetric(4, 10))
+                                .desired_width((width - gutter_width - 12.0).max(48.0))
+                                .min_size(vec2(0.0, min_height))
+                                .layouter(&mut layouter)
+                                .show(ui);
+                            if editor.indent_guides {
+                                ui.painter().set(
+                                    guides,
+                                    editor_chrome::indentation_guides(
+                                        &output.galley,
+                                        output.galley_pos,
+                                        ui.clip_rect(),
+                                        editor.tab_width,
+                                        self.theme.line,
+                                    ),
+                                );
                             }
-                            ui.fonts_mut(|fonts| fonts.layout_job(job))
-                        };
-                    let active_line = ui.painter().add(Shape::Noop);
-                    let output = TextEdit::multiline(&mut doc.text)
-                        .id(id)
-                        .code_editor()
-                        .frame(false)
-                        .font(FontId::monospace(font_size))
-                        .margin(Margin::symmetric(4, 10))
-                        .desired_width((width - gutter_width - 12.0).max(48.0))
-                        .min_size(vec2(0.0, min_height))
-                        .layouter(&mut layouter)
-                        .show(ui);
-                    if !edit_commands.is_empty() {
-                        output.response.context_menu(|ui| {
-                            for (package, command, title) in &edit_commands {
-                                if ui.button(title).clicked() {
-                                    invocation = Some(workbench::Invocation::Extension {
-                                        package: package.clone(),
-                                        command: command.clone(),
-                                    });
-                                    ui.close();
+                            if !edit_commands.is_empty() {
+                                output.response.context_menu(|ui| {
+                                    for (package, command, title) in &edit_commands {
+                                        if ui.button(title).clicked() {
+                                            invocation = Some(workbench::Invocation::Extension {
+                                                package: package.clone(),
+                                                command: command.clone(),
+                                            });
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                            if line_numbers {
+                                paint_line_numbers(
+                                    ui,
+                                    &output.galley,
+                                    gutter.right() - 4.0,
+                                    output.galley_pos.y,
+                                    self.theme.muted,
+                                );
+                            }
+                            let cursor = output
+                                .cursor_range
+                                .map(|range| range.primary.index)
+                                .unwrap_or(doc.cursor);
+                            let cursor = cursor.min(doc.text.chars().count());
+                            let caret = output
+                                .galley
+                                .pos_from_cursor(text::CCursor::new(cursor))
+                                .translate(output.galley_pos.to_vec2());
+                            if output.response.has_focus() {
+                                let from = pos2(gutter.right() + 2.0, caret.top());
+                                let to = pos2(ui.clip_rect().right(), caret.bottom());
+                                if to.x > from.x {
+                                    ui.painter().set(
+                                        active_line,
+                                        Shape::rect_filled(
+                                            Rect::from_min_max(from, to),
+                                            0.0,
+                                            self.theme.accent.gamma_multiply(0.055),
+                                        ),
+                                    );
                                 }
                             }
-                        });
-                    }
-                    if line_numbers {
-                        paint_line_numbers(
-                            ui,
-                            &output.galley,
-                            gutter.right() - 4.0,
-                            output.galley_pos.y,
-                            self.theme.muted,
-                        );
-                    }
-                    let cursor = output
-                        .cursor_range
-                        .map(|range| range.primary.index)
-                        .unwrap_or(doc.cursor);
-                    let cursor = cursor.min(doc.text.chars().count());
-                    let caret = output
-                        .galley
-                        .pos_from_cursor(text::CCursor::new(cursor))
-                        .translate(output.galley_pos.to_vec2());
-                    if output.response.has_focus() {
-                        let from = pos2(gutter.right() + 2.0, caret.top());
-                        let to = pos2(ui.clip_rect().right(), caret.bottom());
-                        if to.x > from.x {
-                            ui.painter().set(
-                                active_line,
-                                Shape::rect_filled(
-                                    Rect::from_min_max(from, to),
-                                    0.0,
-                                    self.theme.accent.gamma_multiply(0.055),
-                                ),
-                            );
-                        }
-                    }
-                    if selection.is_some() {
-                        ui.scroll_to_rect(caret.expand(20.0), None);
-                    }
-                    let anchor = caret.left_bottom() + vec2(0.0, 3.0);
-                    (
-                        output.response.changed(),
-                        output.response.has_focus(),
-                        cursor,
-                        anchor,
-                        ui.clip_rect(),
-                    )
-                })
-                .inner
-            });
-        let (changed, focused, cursor, anchor, clip) = view.inner;
+                            if selection.is_some() {
+                                ui.scroll_to_rect(caret.expand(20.0), None);
+                            }
+                            let anchor = caret.left_bottom() + vec2(0.0, 3.0);
+                            (
+                                output.response.changed(),
+                                output.response.has_focus(),
+                                cursor,
+                                anchor,
+                                ui.clip_rect(),
+                                output.galley,
+                            )
+                        })
+                        .inner
+                    })
+            })
+            .inner;
+        if overview {
+            let map = Rect::from_min_max(pos2(divider, canvas.top()), canvas.max);
+            editor_chrome::minimap(ui, map, &view.inner.5, &view, self.theme);
+        }
+        let (changed, focused, cursor, anchor, clip, _) = view.inner;
         doc.cursor = cursor;
         if old_cursor != cursor {
             ui.ctx().request_repaint();
@@ -2325,6 +2558,13 @@ impl Editor {
                 self.snippet_session = None;
             }
         }
+        let editor = if changed && self.redetect_language(index) {
+            ui.ctx().request_repaint();
+            self.editor_settings(&self.docs[index])
+        } else {
+            editor
+        };
+        let doc = &self.docs[index];
         let manual = std::mem::take(&mut self.manual_completion);
         let in_line_comment = doc.language.line_comment().is_some_and(|prefix| {
             let byte = language::byte_at(&doc.text, cursor);
@@ -2338,7 +2578,7 @@ impl Editor {
         if manual
             || (changed
                 && focused
-                && self.prefs.automatic_suggestions
+                && editor.automatic_suggestions
                 && !in_line_comment
                 && self.snippet_session.is_none())
         {
@@ -2737,6 +2977,7 @@ impl Editor {
         TextEdit::store_state(ctx, id, state);
         doc.text = text;
         doc.revision += 1;
+        self.redetect_language(index);
         self.set_selection = Some((start, end));
         self.focus_editor = true;
         self.completion = None;
@@ -3213,6 +3454,14 @@ impl Editor {
                     "Icons by Microsoft · CC BY 4.0",
                     "https://github.com/microsoft/vscode-codicons",
                 );
+                ui.collapsing("Seti file icon notices", |ui| {
+                    ui.set_max_width(470.0);
+                    ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        ui.label(include_str!("../assets/seti/ThirdPartyNotices.txt"));
+                        ui.separator();
+                        ui.label(include_str!("../assets/seti/LICENSE.txt"));
+                    });
+                });
                 close = ui.button("Close").clicked();
             });
             if close || modal.should_close() {

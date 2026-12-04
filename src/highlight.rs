@@ -1,4 +1,8 @@
-use crate::{Theme, extensions, language::Language, settings::Preferences};
+use crate::{
+    Theme, extensions,
+    language::Language,
+    settings::{EditorSettings, Preferences},
+};
 use eframe::egui::{Color32, FontId, TextFormat, text::LayoutJob};
 use std::collections::HashMap;
 use syntect::{
@@ -43,7 +47,7 @@ impl Highlighter {
         registry: &extensions::Registry,
     ) {
         self.ink = colors.ink;
-        self.font = FontId::monospace(f32::from(preferences.font_size));
+        self.font = FontId::monospace(f32::from(preferences.editor.font_size));
         self.theme = self.themes.themes[if colors.dark {
             "base16-ocean.dark"
         } else {
@@ -71,6 +75,35 @@ impl Highlighter {
             }
             if !rules.is_empty() {
                 self.theme.scopes = rules;
+            }
+        } else if colors.dark {
+            for (selector, [r, g, b]) in [
+                (
+                    "text.html entity.name.tag, text.xml entity.name.tag",
+                    [131, 214, 173],
+                ),
+                (
+                    "text.html entity.other.attribute-name, text.xml entity.other.attribute-name",
+                    [181, 204, 238],
+                ),
+                (
+                    "text.html string.quoted, text.xml string.quoted",
+                    [146, 200, 222],
+                ),
+                (
+                    "text.html punctuation.definition.tag, text.xml punctuation.definition.tag",
+                    [138, 155, 165],
+                ),
+            ] {
+                if let Ok(scope) = selector.parse() {
+                    self.theme.scopes.push(ThemeItem {
+                        scope,
+                        style: StyleModifier {
+                            foreground: Some(Color { r, g, b, a: 255 }),
+                            ..Default::default()
+                        },
+                    });
+                }
             }
         }
         self.grammars.clear();
@@ -100,6 +133,25 @@ impl Highlighter {
     }
 
     pub fn job(
+        &mut self,
+        id: u64,
+        revision: u64,
+        language: Language,
+        mode_id: &str,
+        text: &str,
+        editor: EditorSettings,
+    ) -> LayoutJob {
+        let mut job = self.cached_job(id, revision, language, mode_id, text);
+        let height = editor.row_height();
+        job.first_row_min_height = height;
+        for section in &mut job.sections {
+            section.format.font_id.size = f32::from(editor.font_size);
+            section.format.line_height = Some(height);
+        }
+        job
+    }
+
+    fn cached_job(
         &mut self,
         id: u64,
         revision: u64,

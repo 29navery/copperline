@@ -14,7 +14,7 @@ pub struct Document {
     pub saved: String,
     pub language: Language,
     pub extension_language: Option<String>,
-    pub language_manual: bool,
+    pub language_hint: Language,
     pub cursor: usize,
     pub revision: u64,
     crlf: bool,
@@ -38,7 +38,7 @@ impl Document {
             saved: String::new(),
             language,
             extension_language: None,
-            language_manual: false,
+            language_hint: language,
             cursor: 0,
             revision: 0,
             crlf: false,
@@ -56,9 +56,9 @@ impl Document {
             .replace("\r\n", "\n");
         Ok(Self {
             id,
-            language: Language::detect(&path),
+            language: Language::detect(Some(&path), &text),
             extension_language: None,
-            language_manual: false,
+            language_hint: Language::Text,
             path: Some(path),
             saved: text.clone(),
             text,
@@ -115,12 +115,6 @@ impl Document {
         temp.write_all(output.as_bytes())?;
         temp.as_file().sync_all()?;
         temp.persist(&path).map_err(|error| error.error)?;
-        if self.path.as_ref() != Some(&path) && !self.language_manual {
-            let detected = Language::detect(&path);
-            if detected != Language::Text {
-                self.language = detected;
-            }
-        }
         self.path = Some(path.canonicalize().unwrap_or(path));
         self.saved.clone_from(&self.text);
         Ok(())

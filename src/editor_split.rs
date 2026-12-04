@@ -153,8 +153,9 @@ impl Editor {
         let doc = self.docs.iter().find(|doc| doc.id == id)?;
         let width = ui.available_width();
         let height = ui.available_height();
-        let wrap = self.prefs.word_wrap;
-        let line_numbers = self.prefs.line_numbers;
+        let editor = self.editor_settings(doc);
+        let wrap = editor.word_wrap;
+        let line_numbers = editor.line_numbers;
         let lines = doc.text.bytes().filter(|&byte| byte == b'\n').count() + 1;
         let gutter = if line_numbers {
             28.0 + lines.ilog10() as f32 * 8.0
@@ -171,6 +172,7 @@ impl Editor {
                     doc.language,
                     doc.language_id(),
                     &doc.text,
+                    editor,
                 );
                 if wrap {
                     job.wrap.max_width = (width - gutter - 20.0).max(44.0);
@@ -184,6 +186,15 @@ impl Editor {
                     Sense::click(),
                 );
                 let origin = rect.min + vec2(gutter + 12.0, 10.0);
+                if editor.indent_guides {
+                    ui.painter().add(crate::editor_chrome::indentation_guides(
+                        &galley,
+                        origin,
+                        ui.clip_rect(),
+                        editor.tab_width,
+                        self.theme.line,
+                    ));
+                }
                 if line_numbers {
                     paint_line_numbers(
                         ui,
@@ -274,7 +285,7 @@ mod tests {
     fn minimum_viewport_keeps_ribbon_and_both_panes_visible() {
         let ctx = Context::default();
         let mut editor = Editor::new(&ctx, Vec::new());
-        editor.prefs.word_wrap = true;
+        editor.prefs.editor.word_wrap = true;
         editor.new_document(Language::Rust, "fn first() {}\n");
         editor.new_document(Language::Rust, "fn second() {}\n");
         editor.toggle_split(&ctx);

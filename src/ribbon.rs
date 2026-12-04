@@ -33,6 +33,7 @@ const MENUS: &[(&str, &[Action])] = &[
         "View",
         &[
             CommandPalette,
+            SourceControl,
             ToggleExplorer,
             ToggleWrap,
             ToggleSplit,

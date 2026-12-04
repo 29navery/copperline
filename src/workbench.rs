@@ -89,6 +89,9 @@ impl Editor {
     }
 
     pub fn show_page(&mut self, page: Page, ctx: &Context) {
+        if page != Page::Editor {
+            self.source_control.close_diff();
+        }
         self.bench.page = page;
         self.completion = None;
         self.snippet_session = None;
@@ -133,7 +136,7 @@ impl Editor {
                 }
             }
             for (symbol, title) in [
-                (Icon::SourceControl, "Source Control"),
+                (Icon::SourceControl, crate::source_control::TITLE),
                 (Icon::Debug, "Run and Debug"),
             ] {
                 let active = self.bench.page == Page::Editor
@@ -194,7 +197,7 @@ impl Editor {
             }
             if ui.button("Import VS Code settings…").clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Settings JSON", &["json", "jsonc"])
+                    .add_filter("VS Code settings", &["json", "jsonc", "code-workspace"])
                     .pick_file()
             {
                 let themes = self
@@ -210,7 +213,7 @@ impl Editor {
                     })
                     .collect::<Vec<_>>();
                 match self.prefs.import_vscode(&path, themes) {
-                    Ok(()) => self.status = "Imported supported VS Code settings.".into(),
+                    Ok(count) => self.status = format!("Imported {count} VS Code settings."),
                     Err(error) => self.status = format!("Could not import settings: {error}"),
                 }
             }
@@ -274,32 +277,62 @@ impl Editor {
                     "Automatically indent new lines",
                     "Insert spaces with Tab",
                     "Spaces per indent",
+                    "Line height / line spacing",
+                    "Show indentation guides",
+                    "Show minimap / code overview",
                 ];
                 if editor_labels.iter().any(|name| show(name)) {
                     visible = true;
                     ui.heading("Editor");
                     if show(editor_labels[0]) {
-                        ui.add(Slider::new(&mut self.prefs.font_size, 10..=28).text("Font size"));
+                        ui.add(
+                            Slider::new(&mut self.prefs.editor.font_size, 10..=28)
+                                .text("Font size"),
+                        );
                     }
                     if show(editor_labels[1]) {
-                        ui.checkbox(&mut self.prefs.line_numbers, editor_labels[1]);
+                        ui.checkbox(&mut self.prefs.editor.line_numbers, editor_labels[1]);
                     }
                     if show(editor_labels[2]) {
-                        ui.checkbox(&mut self.prefs.word_wrap, editor_labels[2]);
+                        ui.checkbox(&mut self.prefs.editor.word_wrap, editor_labels[2]);
                     }
                     if show(editor_labels[3]) {
-                        ui.checkbox(&mut self.prefs.automatic_suggestions, editor_labels[3]);
+                        ui.checkbox(
+                            &mut self.prefs.editor.automatic_suggestions,
+                            editor_labels[3],
+                        );
                     }
                     if show(editor_labels[4]) {
-                        ui.checkbox(&mut self.prefs.automatic_indentation, editor_labels[4]);
+                        ui.checkbox(
+                            &mut self.prefs.editor.automatic_indentation,
+                            editor_labels[4],
+                        );
                     }
                     if show(editor_labels[5]) {
-                        ui.checkbox(&mut self.prefs.indent_with_spaces, editor_labels[5]);
+                        ui.checkbox(&mut self.prefs.editor.indent_with_spaces, editor_labels[5]);
                     }
                     if show(editor_labels[6]) {
                         ui.add(
-                            Slider::new(&mut self.prefs.tab_width, 1..=8).text(editor_labels[6]),
+                            Slider::new(&mut self.prefs.editor.tab_width, 1..=8)
+                                .text(editor_labels[6]),
                         );
+                    }
+                    if show(editor_labels[7]) {
+                        ui.add(
+                            Slider::new(&mut self.prefs.editor.line_height, 0.0..=40.0)
+                                .integer()
+                                .text("Line height"),
+                        )
+                        .on_hover_text("0 uses the default spacing for the current font size.");
+                    }
+                    if show(editor_labels[8]) {
+                        ui.checkbox(
+                            &mut self.prefs.editor.indent_guides,
+                            "Show indentation guides",
+                        );
+                    }
+                    if show(editor_labels[9]) {
+                        ui.checkbox(&mut self.prefs.editor.minimap, "Show code overview");
                     }
                     ui.add_space(10.0);
                 }
@@ -916,28 +949,28 @@ impl Editor {
     }
 }
 
-pub fn update_language(doc: &mut crate::workspace::Document, registry: &extensions::Registry) {
-    if doc.language_manual {
-        if doc
-            .extension_language
-            .as_ref()
-            .is_none_or(|id| registry.language(id).is_some())
-        {
-            return;
-        }
-        doc.language_manual = false;
+pub fn update_language(
+    doc: &mut crate::workspace::Document,
+    registry: &extensions::Registry,
+) -> bool {
+    use crate::language::Language;
+    let extension_id = doc
+        .path
+        .as_deref()
+        .and_then(|path| registry.language_for_path(path))
+        .map(|language| language.id.as_str());
+    let mut language = extension_id
+        .and_then(Language::from_id)
+        .unwrap_or_else(|| Language::detect(doc.path.as_deref(), &doc.text));
+    if language == Language::Text && doc.path.is_none() && extension_id.is_none() {
+        language = doc.language_hint;
     }
-    if let Some(path) = &doc.path {
-        doc.language = crate::language::Language::detect(path);
-        doc.extension_language = registry
-            .language_for_path(path)
-            .map(|language| language.id.clone());
-        if let Some(id) = &doc.extension_language
-            && let Some(language) = crate::language::Language::from_id(id)
-        {
-            doc.language = language;
-        }
+    let changed = doc.language != language || doc.extension_language.as_deref() != extension_id;
+    if changed {
+        doc.language = language;
+        doc.extension_language = extension_id.map(str::to_owned);
     }
+    changed
 }
 
 pub fn parse_key(binding: &str) -> Option<KeyboardShortcut> {

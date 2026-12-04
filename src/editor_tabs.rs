@@ -280,7 +280,7 @@ impl Editor {
                                         .x
                                 });
                                 let total_width =
-                                    (width + if pinned { 64.0 } else { 44.0 }).clamp(105.0, 230.0);
+                                    (width + if pinned { 78.0 } else { 58.0 }).clamp(108.0, 244.0);
                                 let (rect, _) =
                                     ui.allocate_exact_size(vec2(total_width, 32.0), Sense::hover());
                                 rects.push(rect);
@@ -305,7 +305,11 @@ impl Editor {
                                 if active || response.hovered() || close.hovered() {
                                     painter.rect_filled(
                                         rect,
-                                        0.0,
+                                        CornerRadius {
+                                            nw: 5,
+                                            ne: 5,
+                                            ..Default::default()
+                                        },
                                         if active {
                                             self.theme.paper
                                         } else {
@@ -323,7 +327,17 @@ impl Editor {
                                     [rect.right_top(), rect.right_bottom()],
                                     Stroke::new(1.0_f32, self.theme.line),
                                 );
-                                let offset = if pinned { 30.0 } else { 12.0 };
+                                let badge_x = if pinned { 32.0 } else { 15.0 };
+                                crate::icons::file_icon(
+                                    &doc.name(),
+                                    Some(doc.language_id()),
+                                    self.theme.dark,
+                                )
+                                .paint(
+                                    &painter.with_clip_rect(label_rect),
+                                    rect.left_center() + vec2(badge_x, 0.0),
+                                );
+                                let offset = badge_x + 13.0;
                                 let text_pos = rect.left_center() + vec2(offset, 0.0);
                                 painter
                                     .with_clip_rect(label_rect.shrink2(vec2(2.0, 0.0)))
